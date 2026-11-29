@@ -1235,10 +1235,24 @@ async function settlePublicRecords(env) {
   }));
 }
 
-// Stat corrections (Oct 24): for 48 hours after a pick settles, re-read its
-// box score every 2 hours. A changed stat is saved on the leg as
-// correctedValue with the result it would have given; the record's own
-// result never changes (graded once, corrections noted, not re-graded).
+// Stat corrections: for 48 hours after a pick settles, re-read its box score
+// every 2 hours. A changed stat regrades the leg (Nov 29: Ajay Mitchell's
+// Under 1.5 threes was graded on an early box score that said 1; the official
+// stat was 2, and the old rule kept the win). The first number stays on the
+// leg as originalValue/originalResult, and a flipped result queues an X
+// correction reply under the pick (x-regrade:<id>, postRegradesToX).
+// A corrected stat replaces the graded one; the first number is kept.
+function regradeLeg(leg,value,stamp){
+  const {correctedValue,correctedResult,correctedAt,...rest}=leg;
+  const originalValue=leg.originalValue??leg.actualValue,originalResult=leg.originalResult??leg.result;
+  const result=leg.voided?'push':gradeRecordSide(leg.side,Number(leg.line),value)||leg.result;
+  return {...rest,actualValue:value,result,originalValue,originalResult,regradedAt:stamp,recheckedAt:stamp};
+}
+function regradedRecordResult(record,legs){
+  const results=legs.map(leg=>leg.voided?'push':leg.result);
+  if(record.kind==='parlay'){if(results.includes('lost'))return 'lost';if(results.every(r=>r==='push'))return 'push';return results.every(r=>r==='won'||r==='push')?'won':record.result}
+  return ['won','lost','push'].includes(results[0])?results[0]:record.result;
+}
 const CORRECTION_WINDOW=48*3600000,CORRECTION_EVERY=2*3600000;
 async function recheckSettledRecords(env,now=Date.now(),limit=20){
   if(!env.DB||!env.BALLDONTLIE_API_KEY)return {checked:0,corrected:0};
@@ -1255,14 +1269,15 @@ async function recheckSettledRecords(env,now=Date.now(),limit=20){
       const row=await recordPlayerStats({...leg,gameTime:leg.gameTime||record.game_time},env,signal,statsCache).catch(()=>null);
       const value=row&&!row.missingPlayerStats?recordMarketValue(leg,row):null;
       if(value===null||!Number.isFinite(Number(value)))return {...leg,recheckedAt:stamp};
-      if(Number(value)===Number(leg.actualValue)){if(leg.correctedValue==null)return {...leg,recheckedAt:stamp};const {correctedValue,correctedResult,correctedAt,...rest}=leg;changed=true;return {...rest,recheckedAt:stamp}}
-      if(Number(value)===Number(leg.correctedValue))return {...leg,recheckedAt:stamp};
+      if(Number(value)===Number(leg.actualValue))return {...leg,recheckedAt:stamp};
       changed=true;corrected++;
       if(typeof recordGradeFlags==='function')await recordGradeFlags(env,record.id,[leg],[`stat corrected after grading: ${leg.actualValue} → ${Number(value)}`]).catch(()=>{});
-      return {...leg,correctedValue:Number(value),correctedResult:gradeRecordSide(leg.side,Number(leg.line),Number(value)),correctedAt:stamp,recheckedAt:stamp};
+      return regradeLeg(leg,Number(value),stamp);
     }));
-    await env.DB.prepare("UPDATE public_recommendations SET legs_json = ? WHERE id = ? AND status = 'final'").bind(JSON.stringify(next),record.id).run();
-    if(changed)console.log('stat_correction',record.id);
+    const result=changed?regradedRecordResult(record,next):record.result;
+    await env.DB.prepare("UPDATE public_recommendations SET legs_json = ?, result = ? WHERE id = ? AND status = 'final'").bind(JSON.stringify(next),result,record.id).run();
+    if(changed)console.log('stat_correction',record.id,record.result,'->',result);
+    if(result!==record.result&&typeof queueRegradeReply==='function')await queueRegradeReply(env,record,next,result).catch(()=>{});
   }
   return {checked,corrected};
 }
