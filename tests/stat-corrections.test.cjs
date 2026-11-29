@@ -1,8 +1,8 @@
 const assert=require('node:assert/strict'),vm=require('node:vm'),{webcrypto}=require('node:crypto'),{DatabaseSync}=require('node:sqlite');
 const {read}=require('./helpers/client.cjs');
 // Stat corrections: for 48 hours after a pick settles, its box score is
-// re-read every 2 hours. A changed stat is noted on the leg; the record's
-// result never changes.
+// re-read every 2 hours. A changed stat regrades the pick (Nov 29, Ajay
+// Mitchell); the first number stays on the leg as originalValue.
 const context=vm.createContext({URL,URLSearchParams,Request,Response,Headers,AbortSignal,Date,console,setTimeout,clearTimeout,crypto:webcrypto,TextEncoder,btoa,atob});
 const template=read('worker/index.template.js');
 vm.runInContext(template.slice(template.indexOf('const API_BASE')).replace('__MOVEMENT_SERVER__',read('worker/movement.js')).replace('__LIVE_SERVER__',read('worker/live.js')).replace('__STATS_SHARED__',read('dist/stats.js')).replace('__RECORDS_SERVER__',read('worker/records.js')).replace('__ACCOUNTS_SERVER__',read('worker/accounts.js')).replace('export default {','this.worker={'),context);
@@ -24,17 +24,23 @@ const run=code=>vm.runInContext(code,context);
   // Same stat: nothing noted.
   assert.equal(JSON.parse(JSON.stringify(await run(`recheckSettledRecords(env,${now})`))).corrected,0);
   assert.equal(legOf().correctedValue,undefined);assert.ok(legOf().recheckedAt);
-  // A rebound added after grading: noted, and what it would have given.
+  // A rebound added after grading: the pick is regraded.
   reb=5;
   assert.equal(JSON.parse(JSON.stringify(await run(`recheckSettledRecords(env,${now+3600000})`))).checked,0,'re-checked at most every 2 hours');
   assert.equal(JSON.parse(JSON.stringify(await run(`recheckSettledRecords(env,${now+2*3600000})`))).corrected,1);
   let r=db.prepare('SELECT status,result FROM public_recommendations').get();
-  assert.deepEqual([r.status,r.result],['final','won'],'the result stays as first graded');
-  assert.deepEqual([legOf().actualValue,legOf().correctedValue,legOf().correctedResult],[4,5,'lost']);
-  // Unchanged on the next look: not counted again.
+  assert.deepEqual([r.status,r.result],['final','lost'],'the result follows the official stat');
+  assert.deepEqual([legOf().actualValue,legOf().result,legOf().originalValue,legOf().originalResult],[5,'lost',4,'won']);
+  assert.equal(legOf().correctedValue,undefined);
+  // Unchanged on the next look: not counted again, first number kept.
   assert.equal(JSON.parse(JSON.stringify(await run(`recheckSettledRecords(env,${now+4*3600000})`))).corrected,0);
-  assert.equal(legOf().correctedValue,5);
+  assert.deepEqual([legOf().actualValue,legOf().originalValue],[5,4]);
+  // A pick posted to X gets a correction reply queued, once.
+  db.exec("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT)");
+  const text=run(`regradeReplyText(${JSON.stringify(row)},[${JSON.stringify({...leg,actualValue:5,result:'lost',originalValue:4,originalResult:'won'})}],'lost')`);
+  assert.match(text,/CORRECTION: Obi Toppin Under 4.5 rebounds \(\+120\) is a LOSS/);assert.match(text,/finished with 5 rebounds, not 4/);assert.match(text,/−\$100 on a \$100 pick, not \+\$120/);
+  assert.ok([...text].length<=280);
   // Past 48 hours from settling: no more look-ups.
   const before=lookups;await run(`recheckSettledRecords(env,${Date.parse(settled)+49*3600000})`);assert.equal(lookups,before);
-  console.log('PASS: settled picks re-checked for 48 hours (every 2 hours); a corrected stat is noted with the result it would give, the result itself never changes');
+  console.log('PASS: settled picks re-checked for 48 hours (every 2 hours); a corrected stat regrades the pick and keeps the first number');
 })().catch(e=>{console.error(e);process.exit(1)});

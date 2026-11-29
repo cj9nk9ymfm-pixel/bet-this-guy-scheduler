@@ -1283,6 +1283,33 @@ async function postCustomReplyToX(env,now=Date.now()){
   try{const mediaId=png?await xUploadImage(env,Uint8Array.from(atob(png),c=>c.charCodeAt(0))):null;const sent=await xPost(env,text,mediaId,parent,null,poll?{poll}:{});await setAppSetting(env,'x-last-post',`${new Date(now).toISOString()} reply${poll?' poll':mediaId?' graphic':''} ${sent?.data?.id||''}`).catch(()=>{});return {posted:1,...(poll?{poll:true}:{})}}
   catch(error){const tries=Number(req.tries||0)+1;if(tries<3)await setAppSetting(env,'x-custom-reply',JSON.stringify({...req,tries})).catch(()=>{});await setAppSetting(env,'x-last-error',`${new Date(now).toISOString()} reply: ${error.message}`).catch(()=>{});return {posted:0,error:error.message}}
 }
+// Regrades (Nov 29): a stat correction that flips a graded pick queues
+// app_settings x-regrade:<id> = {"text","replyTo"?}. Each run posts one
+// correction reply under the pick's own post (or replyTo), so every post that
+// called it a win or a loss gets the fix in its thread. Our own posts only.
+function regradeReplyText(record,legs,result){
+  const look={won:['✅','WIN'],lost:['❌','LOSS'],push:['➖','PUSH']}[result]||['ℹ️',String(result).toUpperCase()];
+  const changed=legs.filter(l=>l.originalValue!=null&&Number(l.originalValue)!==Number(l.actualValue));
+  const stake=record.kind==='parlay'?25:100,d=recordDecimal(record.kind==='parlay'?record.combined_odds:record.odds);
+  const money=r=>r==='won'?stake*(d-1):r==='lost'?-stake:0;
+  const what=record.kind==='parlay'?`${legs.length}-leg parlay (${weeklyOdds(record.combined_odds)})`:`${record.player} ${weeklyLegText(record)} (${weeklyOdds(record.odds)})`;
+  const stat=changed.map(l=>`${l.player} finished with ${l.actualValue} ${String(l.market||'').toLowerCase()}, not ${l.originalValue}`).join('; ');
+  return `${look[0]} CORRECTION: ${what} is a ${look[1]}.\n${stat}. We graded it on an early box score; the official stat changed it.\n\nRecord updated: ${weeklyMoney(money(result))} on a \u0024${stake} ${record.kind==='parlay'?'ticket':'pick'}, not ${weeklyMoney(money(record.result))}.`.slice(0,280);
+}
+async function queueRegradeReply(env,record,legs,result){
+  if(!env.DB||!(await appSetting(env,`xid:${record.id}`)))return;
+  await env.DB.prepare('INSERT OR IGNORE INTO app_settings (key,value) VALUES (?,?)').bind(`x-regrade:${record.id}`,JSON.stringify({text:regradeReplyText(record,legs,result)})).run();
+}
+async function postRegradesToX(env,now=Date.now()){
+  if(!env.DB||!xReady(env))return {posted:0,disabled:true};
+  const row=await env.DB.prepare("SELECT key,value FROM app_settings WHERE key LIKE 'x-regrade:%' ORDER BY key LIMIT 1").first().catch(()=>null);if(!row)return {posted:0,none:true};
+  let req;try{req=JSON.parse(row.value)}catch{await env.DB.prepare('DELETE FROM app_settings WHERE key=?').bind(row.key).run();return {posted:0,invalid:true}}
+  const id=row.key.slice('x-regrade:'.length),parent=req.replyTo||await appSetting(env,`xid:${id}`),text=String(req.text||'').trim();
+  const claim=await env.DB.prepare('DELETE FROM app_settings WHERE key=? AND value=?').bind(row.key,row.value).run();if(!Number(claim?.meta?.changes??claim?.changes))return {posted:0,claimed:false};
+  if(!parent||!text||[...text].length>280)return {posted:0,invalid:true};
+  try{const sent=await xPost(env,text,null,String(parent));await setAppSetting(env,`x-regrade-posted:${id}`,String(sent?.data?.id||new Date(now).toISOString())).catch(()=>{});await setAppSetting(env,'x-last-post',`${new Date(now).toISOString()} regrade ${sent?.data?.id||''}`).catch(()=>{});return {posted:1}}
+  catch(error){const tries=Number(req.tries||0)+1;if(tries<3)await setAppSetting(env,row.key,JSON.stringify({...req,tries})).catch(()=>{});await setAppSetting(env,'x-last-error',`${new Date(now).toISOString()} regrade: ${error.message}`).catch(()=>{});return {posted:0,error:error.message}}
+}
 async function runXResults(env,now=Date.now(),chain=0){
   if(typeof loadEspnIds==='function')await loadEspnIds(env,now).catch(()=>null);
   const grading=await gradePredictionNow(env,now).catch(error=>({error:error.message}));
@@ -1293,20 +1320,21 @@ async function runXResults(env,now=Date.now(),chain=0){
   const week=recap.posted?{posted:0,waiting:true}:await postPredictionWeekToX(env,now).catch(error=>({posted:0,error:error.message}));
   const custom=week.posted?{posted:0,waiting:true}:await postCustomToX(env,now).catch(error=>({posted:0,error:error.message}));
   const reply=await postCustomReplyToX(env,now).catch(error=>({posted:0,error:error.message}));
+  const regrade=await postRegradesToX(env,now).catch(error=>({posted:0,error:error.message}));
   // Results still waiting after this run's limit (one graphic a run): the next
   // run starts now in its own invocation instead of on the next 5-minute tick,
   // so every win or loss posts within a minute or two of being decided.
   let next=null;
   if((nba.more||results.more)&&chain<6&&env.SELF?.fetch&&env.MAINTENANCE_TOKEN)
     next=await env.SELF.fetch(new Request(`${SITE_URL}/api/maintenance?job=xresults&chain=${chain+1}`,{method:'POST',headers:{authorization:`Bearer ${env.MAINTENANCE_TOKEN}`},signal:AbortSignal.timeout(240000)})).then(r=>r.status).catch(error=>error.message);
-  return {grading,results,nba,polls,recap,week,custom,reply,...(next?{next}:{})};
+  return {grading,results,nba,polls,recap,week,custom,reply,regrade,...(next?{next}:{})};
 }
 async function runXResultsNow(env){
   if(!xReady(env))return {disabled:true};
   // Due while any prediction pick or parlay is in play or waiting on a grade,
   // a result is waiting to post, or a full card is waiting on its recap.
   const t=new Date(Date.now()).toISOString(),old=new Date(Date.now()-36*3600000).toISOString(),q=sql=>env.DB.prepare(sql).bind(t,old).first().catch(()=>null);
-  const due=new Date().getUTCDay()===2||await appSetting(env,`xid:x-nba-card:${nbaNight(Date.now())}`)||await appSetting(env,`xid:x-nba-card:${nbaNight(Date.now()-86400000)}`)||await appSetting(env,'x-custom-post')||await appSetting(env,'x-card-recap-request')||await q('SELECT 1 AS n FROM prediction_picks WHERE game_time<=? AND game_time>? LIMIT 1')||await q('SELECT 1 AS n FROM prediction_parlays WHERE game_time<=? AND game_time>? LIMIT 1');
+  const due=new Date().getUTCDay()===2||await appSetting(env,`xid:x-nba-card:${nbaNight(Date.now())}`)||await appSetting(env,`xid:x-nba-card:${nbaNight(Date.now()-86400000)}`)||await appSetting(env,'x-custom-post')||await appSetting(env,'x-card-recap-request')||await env.DB.prepare("SELECT 1 AS n FROM app_settings WHERE key LIKE 'x-regrade:%' LIMIT 1").first().catch(()=>null)||await q('SELECT 1 AS n FROM prediction_picks WHERE game_time<=? AND game_time>? LIMIT 1')||await q('SELECT 1 AS n FROM prediction_parlays WHERE game_time<=? AND game_time>? LIMIT 1');
   if(!due)return {waiting:0};
   if(!env.SELF?.fetch||!env.MAINTENANCE_TOKEN)return runXResults(env);
   const r=await env.SELF.fetch(new Request(`${SITE_URL}/api/maintenance?job=xresults`,{method:'POST',headers:{authorization:`Bearer ${env.MAINTENANCE_TOKEN}`},signal:AbortSignal.timeout(60000)}));
@@ -3410,7 +3438,7 @@ function weeklyPickItem(r){
   const legs=recordLegs(r),res=weeklyGraded(r)?r.result:'pending',label={won:'Won',lost:'Lost',push:'Push',pending:'Pending'}[res];
   if(r.kind==='parlay')return `<li class="pick"><div><strong>${legs.length}-leg parlay</strong> <span class="res ${res}">${label}</span></div><div class="price">${weeklyOdds(r.combined_odds)}</div><ul class="legs">${legs.map(l=>`<li>${weeklyEscape(l.player)} — ${weeklyEscape(weeklyLegText(l))} (${weeklyOdds(l.odds)})${l.actualValue!=null?` · had ${weeklyEscape(l.actualValue)}`:''}</li>`).join('')}</ul><div class="meta">Posted ${weeklyEscape(weeklyDay(r.posted_at))}</div></li>`;
   const leg=legs[0]||{},close=r.closing_odds!=null&&(r.closing_line==null||Math.abs(Number(r.closing_line)-Number(r.line))<=.01)?` · final price ${weeklyOdds(r.closing_odds)}`:'';
-  return `<li class="pick"><div><strong><a class="plink" href="/player/${playerSlug(r.player)}">${weeklyEscape(r.player)}</a></strong> <span class="res ${res}">${label}</span></div><div class="price">${weeklyOdds(r.odds)}</div><div class="bet">${weeklyEscape(weeklyLegText({...leg,side:r.side,line:r.line,market:r.market}))}${leg.actualValue!=null?` · had ${weeklyEscape(leg.actualValue)}`:''}${leg.correctedValue!=null?` (corrected to ${weeklyEscape(leg.correctedValue)} after grading)`:''}</div><div class="meta">${weeklyEscape(String(leg.team||'').replace(' · ',' '))} · ${weeklyEscape(weeklyDay(r.game_time))}${leg.book?` · ${weeklyEscape(leg.book)}`:''}${close}</div></li>`;
+  return `<li class="pick"><div><strong><a class="plink" href="/player/${playerSlug(r.player)}">${weeklyEscape(r.player)}</a></strong> <span class="res ${res}">${label}</span></div><div class="price">${weeklyOdds(r.odds)}</div><div class="bet">${weeklyEscape(weeklyLegText({...leg,side:r.side,line:r.line,market:r.market}))}${leg.actualValue!=null?` · had ${weeklyEscape(leg.actualValue)}`:''}${leg.originalValue!=null&&Number(leg.originalValue)!==Number(leg.actualValue)?` (regraded: early box score said ${weeklyEscape(leg.originalValue)})`:''}</div><div class="meta">${weeklyEscape(String(leg.team||'').replace(' · ',' '))} · ${weeklyEscape(weeklyDay(r.game_time))}${leg.book?` · ${weeklyEscape(leg.book)}`:''}${close}</div></li>`;
 }
 // Where can I bet? Every state: sportsbooks or not, and the prediction apps
 // listed there (those with NFL player props marked). From the same tables the
@@ -3780,7 +3808,7 @@ function postKitClient(kit,texts){
 async function postKitData(env,now=Date.now()){
   const week=officialWeek(now),previous=new Date(Date.parse(`${week}T00:00:00Z`)-7*86400000).toISOString().slice(0,10);
   const beat=r=>r.kind==='prop'&&r.closing_captured_at&&r.closing_odds!=null&&(r.closing_line==null||Math.abs(Number(r.closing_line)-Number(r.line))<=.01)?(weeklyDecimal(r.odds)/weeklyDecimal(r.closing_odds)-1)*100>.05:null;
-  const slim=r=>{const legs=recordLegs(r);return {kind:r.kind,posted_at:r.posted_at,player:r.player,market:r.market,side:r.side,line:r.line,odds:r.odds,combined_odds:r.combined_odds,game_time:r.game_time,result:weeklyGraded(r)?r.result:null,book:legs[0]?.book||null,team:legs[0]?.team||null,beat:beat(r),closing_odds:r.closing_odds??null,legs:legs.map(l=>({player:l.player,market:l.market,side:l.side,line:l.line,odds:l.odds,team:l.team||null,actualValue:l.actualValue??null,correctedValue:l.correctedValue??null}))}};
+  const slim=r=>{const legs=recordLegs(r);return {kind:r.kind,posted_at:r.posted_at,player:r.player,market:r.market,side:r.side,line:r.line,odds:r.odds,combined_odds:r.combined_odds,game_time:r.game_time,result:weeklyGraded(r)?r.result:null,book:legs[0]?.book||null,team:legs[0]?.team||null,beat:beat(r),closing_odds:r.closing_odds??null,legs:legs.map(l=>({player:l.player,market:l.market,side:l.side,line:l.line,odds:l.odds,team:l.team||null,actualValue:l.actualValue??null,originalValue:l.originalValue??null}))}};
   // The week's NFL prediction-app picks, so the kit's record is the one record (Nov 3).
   const pmFor=async start=>{const from=Date.parse(`${start}T12:00:00Z`);return pmTally(((await env.DB.prepare("SELECT result,odds,net_odds FROM prediction_picks WHERE event_id NOT LIKE 'NBA--%' AND game_time>=? AND game_time<?").bind(new Date(from).toISOString(),new Date(from+7*86400000).toISOString()).all().catch(()=>({results:[]}))).results)||[])};
   const [thisWeek,lastWeek,pmNow,pmPrev]=await Promise.all([weeklyRows(env,week),weeklyRows(env,previous),pmFor(week),pmFor(previous)]);
