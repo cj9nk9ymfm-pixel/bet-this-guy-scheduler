@@ -30,7 +30,7 @@ assert.equal(bar({market:'3-Pointers Made',side:'Over',line:2.5,book:'FanDuel'},
 // Paused pick types (deep audit, Oct 29) never clear the bar.
 assert.equal(bar({market:'3-Pointers Made',side:'Over',line:1.5,book:'BetMGM'},'NBA'),Infinity,'NBA three-point Overs at 1.5 paused');
 assert.equal(bar({market:'Points',side:'Under',line:11.5,book:'BetMGM'},'NBA'),Infinity,'NBA points lines under 12 paused');
-assert.equal(bar({market:'Points',side:'Over',line:12.5,book:'BetMGM'},'NBA'),1,'NBA points at 12+ use the NBA bar');
+assert.equal(bar({market:'Points',side:'Over',line:12.5,book:'BetMGM'},'NBA'),Infinity,'NBA points paused at every line (Dec 1)');
 assert.equal(bar({market:'Rushing Yards',side:'Over',line:55.5,book:'BetMGM'},'NFL'),Infinity,'NFL rushing-yards Overs paused');
 assert.equal(bar({market:'Rushing Yards',side:'Under',line:55.5,book:'BetMGM'},'NFL'),1,'NFL rushing-yards Unders still post');
 assert.equal(bar({market:'Kicking Points',side:'Over',line:7.5,book:'BetMGM'},'NFL'),Infinity,'NFL kicking-points Overs paused');

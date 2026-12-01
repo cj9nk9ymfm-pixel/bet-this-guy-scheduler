@@ -20,7 +20,7 @@ run('fetch=globalThis.fetch');
   // 1. Sharp check: sharp no-vig chance for our side must cover the app's after-fee price.
   const list=[{eventId:'NFL--g1',player:'Alpha Guy',market:'Receptions',side:'Over',line:4.5,odds:-105,netOdds:-105},{eventId:'NFL--g1',player:'Beta Guy',market:'Receptions',side:'Over',line:3.5,odds:-105,netOdds:-105},{eventId:'NFL--g1',player:'Gamma Guy',market:'Receptions',side:'Over',line:2.5,odds:100,netOdds:100}];
   const ready=J(await run(`pmSharpGate(env,${JSON.stringify(list)},${Date.parse('2026-11-29T12:00:00Z')})`));
-  assert.deepEqual(ready.map(p=>p.player),['Alpha Guy'],'sharp agrees: kept; disagrees or no price: held');assert.ok(ready[0].sharpEdge>0);
+  assert.deepEqual(ready.map(p=>p.player),['Alpha Guy','Gamma Guy'],'sharp agrees: kept; no sharp price: posts (Dec 1); disagrees: held');assert.equal(ready[1].sharpNone,true);assert.ok(ready[0].sharpEdge>0);
   await run(`pmSharpGate(env,${JSON.stringify(list.slice(0,1))},${Date.parse('2026-11-29T12:30:00Z')})`);assert.equal(calls,1,'one pull per game, cached 2 hours');
   // 2-3. NFL app markets and no NFL stats rule.
   assert.equal(run("[...PM_NFL_MARKETS].join(',')"),'Interceptions Thrown,Passing Touchdowns,Receptions');assert.equal(run('PM_NFL_STATS_AGREE'),false);
