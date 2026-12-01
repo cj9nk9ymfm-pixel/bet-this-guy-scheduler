@@ -40,7 +40,8 @@ const liveCss = minify(liveCssSource, "css"), authCss = minify(authCssSource, "c
 // content. The Worker caches a file for a year when the request carries its
 // fingerprint, so nobody has to bump ?v= numbers by hand.
 const stats = await readFile("dist/stats.js", "utf8");
-const records = await readFile("worker/records.js", "utf8");
+// Novig auto-bet (worker/novig.js) ships with the records code.
+const records = (await readFile("worker/records.js", "utf8")) + "\n" + (await readFile("worker/novig.js", "utf8"));
 // Home-screen and notification icons and the link-preview image, served by the Worker.
 const icons = Object.fromEntries(await Promise.all(["/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/og-image-v4.jpg", "/logo.png", "/logo-dark.png"].map(async path => [path, (await readFile(`dist${path}`)).toString("base64")])));
 const accounts = await readFile("worker/accounts.js", "utf8");

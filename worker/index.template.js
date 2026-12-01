@@ -1470,7 +1470,7 @@ function cronJobs(date){
   // Every in-between run, and publish runs outside NFL windows, also fill
   // player form (each board player's last 10 games, in parallel parts).
   // The live test (games in progress, every NFL-window run) is off: LIVE_SHADOW_ON.
-  if(minute%10>=5){const grade=nflActiveWindow(date)||(date.getUTCHours()%6===0&&minute<10);return ['xpost',...(grade?['lineGrade']:[]),'form','leans',...(LIVE_SHADOW_ON&&nflActiveWindow(date)?['live']:[])]}
+  if(minute%10>=5){const grade=nflActiveWindow(date)||(date.getUTCHours()%6===0&&minute<10);return ['xpost','novig',...(grade?['lineGrade']:[]),'form','leans',...(LIVE_SHADOW_ON&&nflActiveWindow(date)?['live']:[])]}
   const publish=['publish'];
   if(nflActiveWindow(date))return [...publish,'grade',...(LIVE_SHADOW_ON?['live']:[])];
   // NBA nights (about noon ET to 5 AM ET): official NBA picks grade live too,
@@ -1482,13 +1482,15 @@ function cronJobs(date){
 async function runCron(controller,env,ctx){
   const due=cronJobs(new Date(controller.scheduledTime));
   if(!due.length||!env.DB||!env.BALLDONTLIE_API_KEY)return;
-  if(!env.THE_ODDS_API_KEY)due.splice(0,due.length,...due.filter(job=>['xpost','lineGrade','form','leans','live'].includes(job)));
+  if(!env.THE_ODDS_API_KEY)due.splice(0,due.length,...due.filter(job=>['xpost','novig','lineGrade','form','leans','live'].includes(job)));
   const request=new Request(`${SITE_URL}/api/maintenance`),jobs={publish:()=>publishOfficialPicks(request,env,ctx),grade:async()=>({settle:await settlePublicRecords(env),corrections:await recheckSettledRecords(env).catch(error=>({error:error.message})),flags:await flagStuckPicks(env).catch(error=>({error:error.message})),xresults:await runXResultsNow(env).catch(error=>({error:error.message})),xdrafts:await draftXPosts(env).catch(error=>({error:error.message})),scratched:await scratchRuledOut(env).catch(error=>({error:error.message})),parlays:{logged:(await recordParlayShadow(env).catch(error=>({error:error.message}))).logged,graded:(await gradeParlayShadow(env).catch(error=>({error:error.message}))).graded}}),nbaShadow:async()=>({launch:await watchNbaLaunch(request,env,ctx).catch(error=>({error:error.message})),links:await checkBetLinks(env).catch(error=>({error:error.message})),novig:await novigLinkResearch(env).catch(error=>({error:error.message})),prophetx:await prophetxLinkResearch(env).catch(error=>({error:error.message})),apps:await checkNbaExchanges(request,env,ctx).catch(error=>({error:error.message})),sharp:await checkSharpBook(request,env,ctx).catch(error=>({error:error.message})),official:await publishNbaPicks(request,env,ctx).catch(error=>({error:error.message})),season:await recordNbaShadow(request,env,ctx).catch(error=>({error:error.message})),preseason:await recordNbaPreseason(env).catch(error=>({error:error.message}))}),nbaGrade:()=>gradeNbaShadow(env),digest:()=>sendWeeklyDigest(env),alerts:()=>sendDueAlerts(env),xpost:()=>runXPosts(env),form:async()=>({...(await fillFormBurst(env,ctx)),nbaDefense:await ingestNbaDefense(env).catch(error=>({error:error.message})),matchups:await fillMatchups(env,ctx).catch(error=>({error:error.message})),nbaStats:await runNbaStatsChecks(env,ctx).catch(error=>({error:error.message})),nbaBackfill:await runNbaStatsBackfill(env,ctx).catch(error=>({error:error.message}))}),live:()=>recordLiveShadow(env,ctx),leans:async()=>({injuries:await refreshInjuries(env).catch(error=>({error:error.message})),ruledOut:await voidRuledOut(env).catch(error=>({error:error.message})),scratched:await scratchRuledOut(env).catch(error=>({error:error.message})),leans:await backfillLeans(env),td:TD_SHADOW_ON?await backfillTdShadow(env).catch(error=>({error:error.message})):{off:true},tdGrade:await gradeTdShadowNow(env).catch(error=>({error:error.message})),xresults:await runXResultsNow(env).catch(error=>({error:error.message})),games:await recordGameShadow(env).catch(error=>({error:error.message})),weather:await refreshWeatherFromSchedule(env,ctx).catch(error=>({error:error.message}))}),
     // Line-value grading, near-miss grading and the stats check take turns
     // (minutes 15/45, 25/55 and 5/35) so each run stays inside the request limit.
     // While games kick off within 4 hours, the 15/45 and 25/55 slots check
     // those games' prices instead, so soon games get fresh prices about every
     // 5 minutes; shadow grading catches up once the slate is done.
+    // Novig auto-bet (worker/novig.js): off unless app_settings novig-autobet is paper or live.
+    novig:()=>typeof runNovigAutobet==='function'?runNovigAutobet(env):null,
     lineGrade:async()=>{
       const slot=new Date(controller.scheduledTime).getUTCMinutes()%30;
       if(slot===5)return runStatsChecks(env,ctx);
@@ -1609,6 +1611,10 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === "/api/live-games") return liveGames(request, env, ctx);
     if (url.pathname === "/api/live-player") return livePlayer(request, env, ctx);
     if (url.pathname === "/api/live-game-stats") return liveGameStats(request, env, ctx);
+    // Novig auto-bet: private log, key setup, and the signed-call relay (worker/novig.js).
+    if (url.pathname === "/novig" && typeof novigLogPage === "function") return novigLogPage(request, env);
+    if (url.pathname === "/novig/setup" && typeof novigSetupPage === "function") return novigSetupPage(request, env);
+    if (url.pathname === "/api/novig-relay" && typeof novigRelay === "function") return novigRelay(request, env);
     if (url.pathname === "/api/player-photo") return playerPhoto(request, env);
     if (url.pathname === "/xdraft") return xDraftPage(request, env);
     if (url.pathname === "/xdraft/img") return xDraftImage(request, env);
