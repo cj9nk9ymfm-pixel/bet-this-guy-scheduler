@@ -110,9 +110,11 @@ const OFFICIAL_CAPS={props:100,reasonable:15,swing:10,moonshot:3};
 // 14–24), and NFL rushing-yards Overs (29–40), kicking-points Overs (5–11)
 // and field-goal Unders (4–9). They stay in the shadow tests.
 const OFFICIAL_MIN=1,LOW_RECEPTIONS={line:2.5,min:1.5},NBA_THREES_OVER_MIN=2.5,FANDUEL_EXTRA=.5;
+let NBA_POINTS_PAUSED=true;
 const PAUSED_PICKS={NFL:new Set(['Rushing Yards|Over','Kicking Points|Over','Field Goals Made|Under'])};
 function pausedPick(p,sport='NFL'){
-  if(sport==='NBA')return (p.market==='3-Pointers Made'&&p.side==='Over'&&Number(p.line)<=1.5)||(p.market==='Points'&&Number(p.line)<12);
+  // Dec 1 (Tim): all NBA Points picks paused (0–3 under the Nov 23 rules).
+  if(sport==='NBA')return (p.market==='3-Pointers Made'&&p.side==='Over'&&Number(p.line)<=1.5)||(p.market==='Points'&&(NBA_POINTS_PAUSED||Number(p.line)<12));
   return PAUSED_PICKS.NFL.has(`${p.market}|${p.side}`);
 }
 function officialBarFor(p,sport='NFL'){
@@ -2986,7 +2988,7 @@ async function gradeParlayShadow(env,now=Date.now()){
 // disagrees 107-130 (-$895). Its fair chance for the pick's own side (the log
 // keeps one side per player and market; the other side is 100 minus it) must
 // be at least what the pick's price implies, at the same line.
-let SHARP_GATE=true,SHARP_AGREE=true;
+let SHARP_GATE=true,SHARP_AGREE=true,NO_SHARP_POSTS=true;
 async function sharpGate(env,list,now=Date.now()){
   const ready=[],deferred=[],held=[];if(!list.length||!env.DB)return {ready:list,deferred,held};
   const ids=list.map(p=>`${p.gameId}|${normalizedName(p.player)}|${p.market}`);
@@ -3002,7 +3004,9 @@ async function sharpGate(env,list,now=Date.now()){
       if(implied===null||own<implied){p.heldWhy='sharp book disagrees';p.sharpEdge=implied===null?null:+(own-implied).toFixed(2);held.push(p);continue}
       p.sharpEdge=+(own-implied).toFixed(2);ready.push(p);continue}
     // A pick logged in the same run as a pull was in that pull (same timestamp).
-    if(r&&(pulls.get(p.gameId)||0)>=Date.parse(r.logged_at||'')){p.heldWhy='no sharp price';held.push(p)}else deferred.push(p);
+    // Dec 1 (Tim): held 'no sharp price' picks went 44–32 (+$1,350) Nov 23–30, ahead of the
+    // posted ones, so they post again (marked sharp 'none'); 'sharp book disagrees' stays held.
+    if(r&&(pulls.get(p.gameId)||0)>=Date.parse(r.logged_at||'')){if(NO_SHARP_POSTS){p.sharpNone=true;ready.push(p)}else{p.heldWhy='no sharp price';held.push(p)}}else deferred.push(p);
   }
   await logHeld(env,held,now);
   return {ready,deferred,held};
@@ -3057,7 +3061,7 @@ async function pmSharpGate(env,list,now=Date.now()){
     const prices=markets.length?await pmSharpPrices(env,gameId,markets,now).catch(()=>null):null;
     for(const p of ps){
       const at=(prices||[]).filter(o=>o.label===p.market&&o.player===normalizedName(p.player)&&o.line===Number(p.line)),ov=at.find(o=>o.side==='over')?.odds,un=at.find(o=>o.side==='under')?.odds;
-      if(ov==null||un==null){p.heldWhy='no sharp price';held.push(p);continue}
+      if(ov==null||un==null){if(NO_SHARP_POSTS){p.sharpNone=true;ready.push(p);continue}p.heldWhy='no sharp price';held.push(p);continue}
       const a=1/recordDecimal(ov),b=1/recordDecimal(un),fair=100*(p.side==='Over'?a/(a+b):b/(a+b)),need=100/recordDecimal(p.netOdds??p.odds);
       p.sharpEdge=+(fair-need).toFixed(2);
       if(fair<need){p.heldWhy='sharp book disagrees';held.push(p);continue}
@@ -6069,7 +6073,7 @@ async function recordNbaPredictionPicks(env,board,ex,fairs,now,ctx){
   const listed=name=>Boolean(injuryClass(ctx.injuries.get(normalizedName(name))?.status));
   const picks=[];let n=have.length;
   if(n>=NBA_PM.perGame||ctx.night[night]>=NBA_PM.perNight)return [];
-  const pool=predictionCandidates(board,ex,fairs,now,{min:Math.min(min,...Object.values(NBA_PM.minBy)),max:NBA_PM.max}).filter(p=>!(p.edge<(NBA_PM.minBy[p.exchange]??min)||!NBA_PM.markets.has(p.market)||have.includes(normalizedName(p.player))||listed(p.player)||!sameDirection(ctx.dirs,p.eventId,p.player,p.side)));
+  const pool=predictionCandidates(board,ex,fairs,now,{min:Math.min(min,...Object.values(NBA_PM.minBy)),max:NBA_PM.max}).filter(p=>!(p.edge<(NBA_PM.minBy[p.exchange]??min)||!NBA_PM.markets.has(p.market)||(NBA_POINTS_PAUSED&&p.market==='Points')||have.includes(normalizedName(p.player))||listed(p.player)||!sameDirection(ctx.dirs,p.eventId,p.player,p.side)));
   for(const p of await pmSignalGate(env,await pmSharpGate(env,await pmPriceCap(env,pool,now),now),now)){
     if(n>=NBA_PM.perGame||ctx.night[night]>=NBA_PM.perNight)break;
     if(!sameDirection(ctx.dirs,p.eventId,p.player,p.side))continue;
