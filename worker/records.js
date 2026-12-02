@@ -6390,6 +6390,9 @@ async function xFollowCleanup(env,now=Date.now()){
     const url=`https://api.twitter.com/2/users/${user}/following/${c.id}`;
     const r=await fetch(url,{method:'DELETE',headers:{authorization:await xOAuthHeader(env,'DELETE',url)},signal:AbortSignal.timeout(15000)});
     if(r.status===429){st.waitUntil=Number(r.headers.get('x-rate-limit-reset'))*1000||now+15*60000;await save();break}
+    // Dec 2: X credits used up (402). Nov 27 the cleanup kept going and marked 239 accounts failed while
+    // picks couldn't post. Now it pauses 6 hours (the row is left to retry) so credits go to posts first.
+    if(r.status===402){st.waitUntil=now+6*3600000;await save();await setAppSetting(env,'x-last-error',`${stamp} unfollow: X credits used up (402); paused 6 hours`).catch(()=>{});break}
     if(!r.ok){await env.DB.prepare("UPDATE x_following SET status='failed' WHERE id=?").bind(c.id).run();if(r.status===403||r.status===401)throw new Error(`X unfollow refused (${r.status})`);continue}
     await env.DB.prepare("UPDATE x_following SET status='unfollowed',unfollowed_at=? WHERE id=?").bind(stamp,c.id).run();n++;
   }

@@ -28,7 +28,7 @@ const following=[
 context.fetch=async(url,init={})=>{const u=new URL(url);calls.push({u,method:init.method||'GET'});
   if(u.pathname==='/2/users/42/followers')return Response.json(u.searchParams.get('pagination_token')?{data:[{id:'3'}],meta:{}}:{data:[{id:'1'}],meta:{next_token:'p2'}});
   if(u.pathname==='/2/users/42/following')return Response.json(u.searchParams.get('pagination_token')?{data:following.slice(5),meta:{}}:{data:following.slice(0,5),meta:{next_token:'q2'}});
-  if(init.method==='DELETE')return Response.json({data:{following:false}});
+  if(init.method==='DELETE')return context.noCredits?new Response('{}',{status:402}):Response.json({data:{following:false}});
   return new Response('{}',{status:404})};
 run('fetch=globalThis.fetch');
 const set=(k,v)=>db.prepare('INSERT INTO app_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k,v);
@@ -57,6 +57,12 @@ const set=(k,v)=>db.prepare('INSERT INTO app_settings (key,value) VALUES (?,?) O
   assert.equal((await run(`xFollowCleanup(env,${now+10*600000})`)).unfollowed,5,'five a run at the faster pace');
   set('x-unfollow-pace','5/600');set('x-unfollow-day:2026-11-24','600');
   assert.equal((await run(`xFollowCleanup(env,${now+11*600000})`)).dayCap,true,'and its day cap');
+  // Dec 2: credits used up (402): it pauses 6 hours and leaves the account to retry (Nov 27 marked 239 failed).
+  set('x-unfollow-day:2026-11-24','0');db.prepare("UPDATE x_following SET status=NULL WHERE username='randomcook'").run();context.noCredits=true;
+  assert.equal((await run(`xFollowCleanup(env,${now+12*600000})`)).unfollowed,0);
+  assert.equal(db.prepare("SELECT status FROM x_following WHERE username='randomcook'").get().status,null,'not marked failed');
+  assert.equal((await run(`xFollowCleanup(env,${now+13*600000})`)).waiting,true,'paused');
+  context.noCredits=false;set('x-follow-scan',JSON.stringify({...JSON.parse(db.prepare("SELECT value FROM app_settings WHERE key='x-follow-scan'").get().value),waitUntil:null}));
   // Betting words the first pass missed keep an account.
   assert.equal(run(`xFollowVerdict({username:'riggs',description:'@barstoolsports blogger',tweets:900,followers:60000,last_post:new Date(${now}).toISOString()},${now})[0]`),'keep','a big betting account');
   assert.equal(run(`xFollowVerdict({username:'tom',description:'All plays in the discord',tweets:900,followers:400,last_post:new Date(${now}).toISOString()},${now})[0]`),'cut','Nov 25: small sports accounts that don\'t follow back go');
