@@ -40,6 +40,14 @@ const run=code=>vm.runInContext(code,context);
   const text=run(`regradeReplyText(${JSON.stringify(row)},[${JSON.stringify({...leg,actualValue:5,result:'lost',originalValue:4,originalResult:'won'})}],'lost')`);
   assert.match(text,/CORRECTION: Obi Toppin Under 4.5 rebounds \(\+120\) is a LOSS/);assert.match(text,/finished with 5 rebounds, not 4/);assert.match(text,/−\$100 on a \$100 pick, not \+\$120/);
   assert.ok([...text].length<=280);
+  // Dec 2: an early call the final overturns, after our X result reply went out: a correction is queued once.
+  db.prepare("INSERT OR REPLACE INTO app_settings (key,value) VALUES ('x-nba-r:nba|brooks','t'),('xid:nba|brooks','123')").run();
+  const brooks={id:'nba|brooks',kind:'prop',player:'Dillon Brooks',market:'Rebounds',side:'Over',line:3.5,odds:100,status:'provisional',result:'won'};
+  await run(`queueResultFlipReply(env,${JSON.stringify(brooks)},{result:'lost',legs:[{actualValue:3}]})`);
+  const flip=JSON.parse(db.prepare("SELECT value FROM app_settings WHERE key='x-regrade:nba|brooks'").get().value).text;
+  assert.match(flip,/CORRECTION: Dillon Brooks Over 3.5 rebounds \(\+100\) is a LOSS, not a hit/);assert.match(flip,/finished with 3 rebounds/);assert.match(flip,/−\$100 on a \$100 pick, not \+\$100/);
+  await run(`queueResultFlipReply(env,${JSON.stringify({...brooks,id:'nba|quiet'})},{result:'lost',legs:[{actualValue:3}]})`);
+  assert.equal(db.prepare("SELECT 1 FROM app_settings WHERE key='x-regrade:nba|quiet'").get(),undefined,'no X result reply, nothing to correct');
   // Past 48 hours from settling: no more look-ups.
   const before=lookups;await run(`recheckSettledRecords(env,${Date.parse(settled)+49*3600000})`);assert.equal(lookups,before);
   console.log('PASS: settled picks re-checked for 48 hours (every 2 hours); a corrected stat regrades the pick and keeps the first number');

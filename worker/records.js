@@ -1298,6 +1298,17 @@ function regradeReplyText(record,legs,result){
   const stat=changed.map(l=>`${l.player} finished with ${l.actualValue} ${String(l.market||'').toLowerCase()}, not ${l.originalValue}`).join('; ');
   return `${look[0]} CORRECTION: ${what} is a ${look[1]}.\n${stat}. We graded it on an early box score; the official stat changed it.\n\nRecord updated: ${weeklyMoney(money(result))} on a \u0024${stake} ${record.kind==='parlay'?'ticket':'pick'}, not ${weeklyMoney(money(record.result))}.`.slice(0,280);
 }
+// Dec 2: an early call (the live box score) that the final box score overturns. Only when our X
+// result reply went out (x-nba-r:<id>); it answers under that reply's pick post.
+async function queueResultFlipReply(env,record,update){
+  if(!env.DB||!(await appSetting(env,`x-nba-r:${record.id}`))||!(await appSetting(env,`xid:${record.id}`)))return;
+  const look={won:['✅','WIN'],lost:['❌','LOSS'],push:['➖','PUSH']}[update.result],legs=update.legs||[],stake=record.kind==='parlay'?25:100;
+  const d=recordDecimal(record.kind==='parlay'?record.combined_odds:record.odds),money=r=>r==='won'?stake*(d-1):r==='lost'?-stake:0;
+  const what=record.kind==='parlay'?`${legs.length}-leg parlay (${weeklyOdds(record.combined_odds)})`:`${record.player} ${weeklyLegText(record)} (${weeklyOdds(record.odds)})`;
+  const f=legs[0]||{},unit=String(record.market||'').toLowerCase();
+  const text=`${look[0]} CORRECTION: ${what} is a ${look[1]}, not a ${record.result==='won'?'hit':'miss'}.\n\n${record.kind!=='parlay'&&f.actualValue!=null?`He finished with ${f.actualValue} ${unit}. `:''}We called it from the live box score before the final, and the stat changed.\n\n${weeklyMoney(money(update.result))} on a \u0024${stake} ${record.kind==='parlay'?'ticket':'pick'}, not ${weeklyMoney(money(record.result))}.`.slice(0,280);
+  await env.DB.prepare('INSERT OR IGNORE INTO app_settings (key,value) VALUES (?,?)').bind(`x-regrade:${record.id}`,JSON.stringify({text})).run();
+}
 async function queueRegradeReply(env,record,legs,result){
   if(!env.DB||!(await appSetting(env,`xid:${record.id}`)))return;
   await env.DB.prepare('INSERT OR IGNORE INTO app_settings (key,value) VALUES (?,?)').bind(`x-regrade:${record.id}`,JSON.stringify({text:regradeReplyText(record,legs,result)})).run();

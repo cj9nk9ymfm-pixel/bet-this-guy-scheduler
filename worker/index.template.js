@@ -974,6 +974,7 @@ function gradeRecordSide(side, line, value) {
   return BTGStats.grade(side, line, value);
 }
 
+const earlyCushion=market=>/points/i.test(String(market||''))&&!/touchdown|tds/i.test(String(market||''))?3.5:1.5;
 const EARLY_MARKETS=/^(points|rebounds|3-pointers made|blocks|steals|turnovers|blocks \+ steals|points \+ rebounds \+ assists|points \+ rebounds|points \+ assists|rebounds \+ assists|receptions|rush attempts|pass attempts|pass completions|interceptions thrown|passing touchdowns|rushing touchdowns|receiving touchdowns|rush \+ receiving touchdowns|pass \+ rush \+ receiving tds|longest reception|longest rush|longest pass completion|sacks|solo tackles|tackles \+ assists|assists|defensive interceptions|field goals made|field goals|extra points|kicking points)$/i;
 async function gradePublicRecord(record, env, statsCache, signal) {
   const selections=record.kind === 'parlay'?recordLegs(record):[{...recordLegs(record)[0],player:record.player,market:record.market,side:record.side,line:record.line,odds:record.odds,sport:record.sport,gameTime:record.gameTime||record.game_time}];
@@ -1039,7 +1040,10 @@ async function gradePublicRecord(record, env, statsCache, signal) {
     let decidedEarly=false;
     if(!finished&&observedValue===null&&row&&!row.missingPlayerStats&&EARLY_MARKETS.test(String(leg.market||''))&&['Over','Under'].includes(leg.side)){
       const live=BTGStats.number(recordMarketValue(leg,row));
-      if(live!==null&&live>Number(leg.line)){observedValue=live;decidedEarly=true}
+      // Dec 2 (Dillon Brooks Over 3.5 rebounds): the live feed showed a 4th rebound in the 2nd quarter, then
+      // took it back (final 3), after we had posted a HIT. An early call now needs a cushion of one
+      // reassigned stat: a basket (3) for points markets, one of anything else.
+      if(live!==null&&live>=Number(leg.line)+earlyCushion(leg.market)){observedValue=live;decidedEarly=true}
     }
     // Live sweats (Nov 9): the number so far and the period, for the X drafts.
     const liveNow=!finished&&row&&!row.missingPlayerStats?BTGStats.number(recordMarketValue(leg,row)):null;
@@ -1229,6 +1233,8 @@ async function settlePublicRecords(env) {
       return;
     }
     const update=recordSettlementState(record,normalized,result);
+    // A result we already posted on X that the final box score changes gets a correction reply (Dec 2).
+    if(record.status==='provisional'&&['won','lost'].includes(record.result)&&['won','lost','push'].includes(update.result)&&update.result!==record.result&&typeof queueResultFlipReply==='function')await queueResultFlipReply(env,record,update).catch(()=>{});
     await env.DB.prepare("UPDATE public_recommendations SET status = ?, result = ?, settled_at = ?, legs_json = ? WHERE id = ? AND status IN ('pending','provisional')").bind(update.status,update.result,update.settledAt,JSON.stringify(update.legs.map(leg=>({...leg,lastAttemptAt:attemptedAt}))),record.id).run();
     // Unusual results go on the backend flag list (recordGradeFlags, records.js).
     if(update.status==='final'&&typeof recordGradeFlags==='function')await recordGradeFlags(env,record.id,update.legs).catch(()=>{});
